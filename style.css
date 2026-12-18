@@ -3,3 +3,6 @@
 #mlh-settings .text_pole,#mlh-settings .mlh-action{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box;}
 #mlh-settings .mlh-action{height:auto!important;min-height:32px;white-space:normal!important;writing-mode:horizontal-tb!important;margin:5px 0;}
 #mlh-settings small{display:block;opacity:.8;line-height:1.5;}
+
+#mlh-settings .mlh-section{border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:8px;padding:10px;margin:8px 0;display:grid;gap:5px;min-width:0;}
+#mlh-settings .mlh-section>b{font-size:1em;}
