@@ -3,7 +3,12 @@ const ctx=()=>SillyTavern.getContext();
 const defaults={limitEnabled:false,limitCount:10,limitQuiet:false,hideEnabled:false,hideCount:20,hideQuiet:false,hideInterval:50};
 let busy=false, generating=false, pending=null, currentGenerationType='', patched=false;
 const commandPatches=[];
-const owned=new WeakSet();
+const REASON='messageLinitHideReason';
+const internalTargets=new WeakSet();
+function reason(m){return !m?.is_system?'':m.extra?.[REASON]==='distance'?'distance':m.extra?.[REASON]==='content'?'content':'unknown';}
+function setReason(m,value){if(value){m.extra??={};m.extra[REASON]=value;}else if(m.extra)delete m.extra[REASON];}
+function paintReasons(chat=ctx().chat){if(!Array.isArray(chat))return;for(const node of document.querySelectorAll('#chat .mes[mesid]')){const m=chat[Number(node.getAttribute('mesid'))];const v=reason(m);if(v)node.dataset.mlhReason=v;else delete node.dataset.mlhReason;}}
+
 const completed=new WeakMap();
 let nativeBatch=null;
 async function loadBatch(){try{const m=await import('/script.js');if(typeof m.saveChatConditional==='function'&&typeof m.refreshSwipeButtons==='function')nativeBatch=m;}catch(e){console.warn('message linit-hide: batch API unavailable',e);}}
@@ -48,7 +53,10 @@ async function patchNative(){
     try{[a,b]=parseRange(value,chat.length);}catch(e){toastr.warning(e.message);return '';}
     const filter=String(args?.name??'').trim();
     const targets=chat.slice(a,b+1).filter(m=>m&&(!filter||m.name===filter));
+    // Explicit /hide is external/content intent, including an already distance-hidden message.
+    for(const m of targets){if(!internalTargets.has(m))setReason(m,name==='hide'?'content':'');}
     const result=await original.call(this,args,a===b?String(a):a+'-'+b);
+    if(same(ctx(),id,chat))paintReasons(chat);
     if(same(ctx(),id,chat)&&targets.some(m=>!!m.is_system!==(name==='hide')))toastr.warning('部分楼层状态未更新，请检查其他隐藏扩展');
     return result;
    };
@@ -69,15 +77,15 @@ function apply(restore=false,automatic=false){
   try{
    const indices=[];
    for(let i=restore?0:1;i<(restore?chat.length:cut);i++){
-    const m=chat[i];if(m&&(restore?owned.has(m)&&m.is_system:!m.is_system&&!Array.isArray(m.extra?.tool_invocations)))indices.push(i);
+    const m=chat[i];if(m&&(restore?reason(m)==='distance'&&m.is_system:!m.is_system&&!Array.isArray(m.extra?.tool_invocations)))indices.push(i);
    }
    if(!same(ctx(),id,chat))return;
    if(indices.length&&nativeBatch){
     // Match native hide semantics, but update only changed messages and save once.
     const changed=new Set(indices);
-    for(const i of indices){const m=chat[i];m.is_system=!restore;if(restore)owned.delete(m);else owned.add(m);}
+    for(const i of indices){const m=chat[i];m.is_system=!restore;setReason(m,restore?'':'distance');}
     for(const node of document.querySelectorAll('#chat .mes[mesid]')){
-     if(changed.has(Number(node.getAttribute('mesid'))))node.setAttribute('is_system',String(!restore));
+     if(changed.has(Number(node.getAttribute('mesid')))){node.setAttribute('is_system',String(!restore));if(restore)delete node.dataset.mlhReason;else node.dataset.mlhReason='distance';}
     }
     try{nativeBatch.refreshSwipeButtons(false,false);}finally{await nativeBatch.saveChatConditional();}
    }else if(indices.length){
@@ -85,10 +93,12 @@ function apply(restore=false,automatic=false){
     for(const [a,b] of ranges(indices)){
      if(!same(ctx(),id,chat))return;
      const targets=chat.slice(a,b+1);
-     if(targets.some(m=>restore?(!owned.has(m)||!m.is_system):m.is_system||Array.isArray(m.extra?.tool_invocations)))continue;
-     await c.executeSlashCommandsWithOptions('/'+(restore?'unhide':'hide')+' '+(a===b?String(a):a+'-'+b),{handleParserErrors:false,handleExecutionErrors:false});
+     if(targets.some(m=>restore?(reason(m)!=='distance'||!m.is_system):m.is_system||Array.isArray(m.extra?.tool_invocations)))continue;
+     for(const m of targets){internalTargets.add(m);setReason(m,restore?'':'distance');}
+     try{await c.executeSlashCommandsWithOptions('/'+(restore?'unhide':'hide')+' '+(a===b?String(a):a+'-'+b),{handleParserErrors:false,handleExecutionErrors:false});}finally{for(const m of targets){internalTargets.delete(m);if(!!m.is_system===restore)setReason(m,restore?'distance':'');}}
+
      if(!same(ctx(),id,chat))return;
-     for(const m of targets){if(restore&&!m.is_system)owned.delete(m);else if(!restore&&m.is_system)owned.add(m);}
+     paintReasons(chat);
      if(targets.some(m=>!!m.is_system===restore))throw Error('原生指令未更新全部目标楼层');
     }
    }
@@ -128,14 +138,17 @@ function init(){
  const c=ctx(),s=settings();c.saveSettingsDebounced();void loadBatch();void patchNative();void registerLimitCommands();
  const host=document.querySelector('#extensions_settings2,#extensions_settings');if(!host||document.getElementById('mlh-settings'))return;
  const box=document.createElement('div');box.id='mlh-settings';box.className='inline-drawer';
- box.innerHTML='<div class="inline-drawer-toggle inline-drawer-header"><b>message linit-hide</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content" style="display:none"><div class="mlh-section"><b>Message Limit · 原版上下文限制</b><small>仅限制发送给 AI 的可见历史消息，不改变聊天存档。</small><label class="checkbox_label"><input type="checkbox" data-key="limitEnabled">启用 Message Limit</label><label>最大发送消息数<input class="text_pole" data-key="limitCount" type="number" min="0" max="100000" step="1"></label><label class="checkbox_label"><input type="checkbox" data-key="limitQuiet">应用于后台生成</label></div><div class="mlh-section"><b>/hide · 原生楼层隐藏</b><small>实际改变旧楼层的隐藏状态并请求保存聊天。</small><label class="checkbox_label"><input type="checkbox" data-key="hideEnabled">启用自动隐藏</label><label>保留最近消息数<input class="text_pole" data-key="hideCount" type="number" min="1" max="100000" step="1"></label><label>自动隐藏间隔（楼）<input class="text_pole" data-key="hideInterval" type="number" min="1" max="100000" step="1"></label><small>默认每50楼批量隐藏一次，保留第0楼；优先使用静默批处理，仅刷新和保存一次。</small><label class="checkbox_label"><input type="checkbox" data-key="hideQuiet">应用于后台生成</label><button type="button" class="menu_button mlh-action" data-action="apply">立即隐藏旧楼层</button><button type="button" class="menu_button mlh-action" data-action="restore">恢复本次页面自动隐藏的楼层</button><small>关闭或增加保留数不会自动恢复旧楼层。恢复仅追踪本页面仍可识别的消息。刷新后请谨慎使用 /unhide。原生保存失败可能导致刷新后恢复。</small></div><small>两个功能可独立启用，也可同时使用：先隐藏旧楼层，再限制发送给 AI 的消息数。不要同时安装其他同类限制扩展。</small></div>';
+ box.innerHTML='<div class="inline-drawer-toggle inline-drawer-header"><b>message linit-hide</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content" style="display:none"><div class="mlh-section"><b>Message Limit · 原版上下文限制</b><small>仅限制发送给 AI 的可见历史消息，不改变聊天存档。</small><label class="checkbox_label"><input type="checkbox" data-key="limitEnabled">启用 Message Limit</label><label>最大发送消息数<input class="text_pole" data-key="limitCount" type="number" min="0" max="100000" step="1"></label><label class="checkbox_label"><input type="checkbox" data-key="limitQuiet">应用于后台生成</label></div><div class="mlh-section"><b>/hide · 原生楼层隐藏</b><small>实际改变旧楼层的隐藏状态并请求保存聊天。</small><label class="checkbox_label"><input type="checkbox" data-key="hideEnabled">启用自动隐藏</label><label>保留最近消息数<input class="text_pole" data-key="hideCount" type="number" min="1" max="100000" step="1"></label><label>自动隐藏间隔（楼）<input class="text_pole" data-key="hideInterval" type="number" min="1" max="100000" step="1"></label><small>默认每50楼批量隐藏一次，保留第0楼；优先使用静默批处理，仅刷新和保存一次。</small><label class="checkbox_label"><input type="checkbox" data-key="hideQuiet">应用于后台生成</label><button type="button" class="menu_button mlh-action" data-action="apply">立即隐藏旧楼层</button><button type="button" class="menu_button mlh-action" data-action="restore">仅恢复距离隐藏的楼层</button><small>关闭或增加保留数不会自动恢复旧楼层。距离隐藏标记随聊天保存；内容/手动隐藏及来源未知的楼层不会被恢复。旧版隐藏记录无法自动识别来源。原生保存失败可能导致刷新后恢复。</small></div><small>两个功能可独立启用，也可同时使用：先隐藏旧楼层，再限制发送给 AI 的消息数。不要同时安装其他同类限制扩展。</small></div>';
  host.append(box);syncSettings();
+ const style=document.createElement('style');style.textContent='#chat .mes[is_system="true"][data-mlh-reason] .mesID::after{display:inline-block;margin-inline-start:.35em;font-size:.75em;opacity:.8;white-space:nowrap}#chat .mes[is_system="true"][data-mlh-reason="distance"] .mesID::after{content:"距离隐藏";color:var(--SmartThemeBodyColor)}#chat .mes[is_system="true"][data-mlh-reason="content"] .mesID::after{content:"内容/手动隐藏";color:var(--SmartThemeBodyColor)}#chat .mes[is_system="true"][data-mlh-reason="unknown"] .mesID::after{content:"来源未知";color:var(--SmartThemeBodyColor)}';document.head.append(style);
+ paintReasons();
  for(const n of box.querySelectorAll('[data-key]')){const k=n.dataset.key;n.addEventListener('change',()=>updateSetting(k,n.type==='checkbox'?n.checked:normalizeCount(n.value,k==='limitCount'?10:k==='hideInterval'?50:20,k==='limitCount'?0:1)));}
  box.querySelector('[data-action=apply]').onclick=()=>{if(generating||busy)return toastr.warning('请等待生成结束');if(!s.hideEnabled)return toastr.warning('请先启用自动隐藏');if(confirm('隐藏当前聊天超过保留范围的旧消息？'))void apply();};
- box.querySelector('[data-action=restore]').onclick=()=>{if(generating||busy)return toastr.warning('请等待生成结束');if(confirm('恢复本页面记录的自动隐藏消息？'))void apply(true);};
+ box.querySelector('[data-action=restore]').onclick=()=>{if(generating||busy)return toastr.warning('请等待生成结束');if(confirm('仅恢复距离隐藏的消息？内容/手动及来源未知的隐藏消息保持不变。'))void apply(true);};
  const on=(name,fn)=>{if(c.eventTypes[name])c.eventSource.on(c.eventTypes[name],fn);};
  on('GENERATION_STARTED',(type,_opts,dry)=>{if(!dry){generating=true;currentGenerationType=type||'normal';}});
- on('GENERATION_ENDED',()=>{generating=false;currentGenerationType='';});on('GENERATION_STOPPED',()=>{generating=false;currentGenerationType='';});on('CHAT_CHANGED',()=>{generating=false;currentGenerationType='';});
+ on('GENERATION_ENDED',()=>{generating=false;currentGenerationType='';});on('GENERATION_STOPPED',()=>{generating=false;currentGenerationType='';});on('CHAT_CHANGED',()=>{generating=false;currentGenerationType='';paintReasons();});
+ for(const event of ['USER_MESSAGE_RENDERED','CHARACTER_MESSAGE_RENDERED','MORE_MESSAGES_LOADED','MESSAGE_UPDATED'])on(event,()=>paintReasons());
  on('MESSAGE_DELETED',()=>{if(Array.isArray(ctx().chat))completed.delete(ctx().chat);});
  on('GENERATION_AFTER_COMMANDS',async(type,_opts,dry)=>{if(dry||type==='quiet'&&!s.hideQuiet||type==='impersonate')return;await apply(false,true);});
  
