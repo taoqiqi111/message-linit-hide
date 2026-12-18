@@ -25,7 +25,7 @@ async function patchNative(){
   const {SlashCommandParser}=await import('/scripts/slash-commands/SlashCommandParser.js');
   for(const name of ['hide','unhide']){
    const cmd=SlashCommandParser.commands[name];
-   if(!cmd||typeof cmd.callback!=='function')continue;
+   if(!cmd||typeof cmd.callback!=='function'||commandPatches.some(p=>p.cmd===cmd))continue;
    const original=cmd.callback;
    const wrapper=async function(args,value){
     const c=ctx(),chat=c.chat,id=identity(c);
@@ -44,17 +44,17 @@ async function patchNative(){
  }catch(e){console.warn('message linit-hide: native range patch unavailable',e);}
 }
 function apply(restore=false){
- if(pending)return pending.then(()=>apply(restore));
  const c=ctx(),id=identity(c),chat=c.chat,s=settings();
+ if(pending)return pending.then(()=>same(ctx(),id,chat)?apply(restore):undefined);
  if(c.getCurrentChatId()==null||!Array.isArray(chat)||(!restore&&(!s.enabled||s.mode!=='hide')))return Promise.resolve();
  busy=true;
  const task=async()=>{
   try{
    const cut=Math.max(0,chat.length-limit());
    const indices=chat.flatMap((m,i)=>restore?(owned.has(m)&&m.is_system?[i]:[]):(i<cut&&!m.is_system&&!Array.isArray(m.extra?.tool_invocations)?[i]:[]));
-   for(const [a,b] of ranges(indices)){
+   const plan=ranges(indices).map(([a,b])=>({a,b,targets:chat.slice(a,b+1)}));
+   for(const {a,b,targets} of plan){
     if(!same(ctx(),id,chat))break;
-    const targets=chat.slice(a,b+1);
     if(targets.some((m,i)=>chat[a+i]!==m||(restore?(!owned.has(m)||!m.is_system):m.is_system)))continue;
     const command='/'+(restore?'unhide':'hide')+' '+(a===b?String(a):a+'-'+b);
     await c.executeSlashCommandsWithOptions(command,{handleParserErrors:false,handleExecutionErrors:false});
