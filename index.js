@@ -148,7 +148,9 @@ function init(){
  const on=(name,fn)=>{if(c.eventTypes[name])c.eventSource.on(c.eventTypes[name],fn);};
  on('GENERATION_STARTED',(type,_opts,dry)=>{if(!dry){generating=true;currentGenerationType=type||'normal';}});
  on('GENERATION_ENDED',()=>{generating=false;currentGenerationType='';});on('GENERATION_STOPPED',()=>{generating=false;currentGenerationType='';});on('CHAT_CHANGED',()=>{generating=false;currentGenerationType='';paintReasons();});
- for(const event of ['USER_MESSAGE_RENDERED','CHARACTER_MESSAGE_RENDERED','MORE_MESSAGES_LOADED','MESSAGE_UPDATED'])on(event,()=>paintReasons());
+ function paintMessage(index){if(index==null||!Number.isSafeInteger(Number(index)))return;const i=Number(index),m=ctx().chat[i],node=document.querySelector('#chat .mes[mesid="'+i+'"]');if(!node)return;const v=reason(m);if(v)node.dataset.mlhReason=v;else delete node.dataset.mlhReason;}
+ for(const event of ['USER_MESSAGE_RENDERED','CHARACTER_MESSAGE_RENDERED','MESSAGE_UPDATED'])on(event,paintMessage);
+ on('MORE_MESSAGES_LOADED',()=>paintReasons());
  on('MESSAGE_DELETED',()=>{if(Array.isArray(ctx().chat))completed.delete(ctx().chat);});
  on('GENERATION_AFTER_COMMANDS',async(type,_opts,dry)=>{if(dry||type==='quiet'&&!s.hideQuiet||type==='impersonate')return;await apply(false,true);});
  
