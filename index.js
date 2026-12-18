@@ -1,6 +1,6 @@
 const KEY='messageLinitHide';
 const ctx=()=>SillyTavern.getContext();
-const defaults={limitEnabled:false,limitCount:10,limitQuiet:false,hideEnabled:false,hideCount:20,hideQuiet:false};
+const defaults={limitEnabled:false,limitCount:10,limitQuiet:false,hideEnabled:false,hideCount:20,hideQuiet:false,hideInterval:50};
 let busy=false, generating=false, pending=null, currentGenerationType='', patched=false;
 const commandPatches=[];
 const owned=new WeakSet();
@@ -15,6 +15,7 @@ function settings(){
 }
 function normalizeCount(value,fallback,min=0){if(value===''||value==null)return fallback;const n=Number(value);return Number.isFinite(n)?Math.min(100000,Math.max(min,Math.round(n))):fallback;}
 function hideLimit(){return normalizeCount(settings().hideCount,20,1);}
+function hideInterval(){return normalizeCount(settings().hideInterval,50,1);}
 function contextLimit(){return normalizeCount(settings().limitCount,10,0);}
 function ranges(indices){const out=[];for(const i of indices){const p=out.at(-1);if(p&&p[1]+1===i)p[1]=i;else out.push([i,i]);}return out;}
 function identity(c){return JSON.stringify([c.groupId||'',c.characterId??'',c.getCurrentChatId()]);}
@@ -53,15 +54,16 @@ async function patchNative(){
   patched=commandPatches.length===2;
  }catch(e){console.warn('message linit-hide: native range patch unavailable',e);}
 }
-function apply(restore=false){
+function apply(restore=false,automatic=false){
  const c=ctx(),id=identity(c),chat=c.chat,s=settings();
- if(pending)return pending.then(()=>same(ctx(),id,chat)?apply(restore):undefined);
+ if(pending)return pending.then(()=>same(ctx(),id,chat)?apply(restore,automatic):undefined);
  if(c.getCurrentChatId()==null||!Array.isArray(chat)||(!restore&&!s.hideEnabled))return Promise.resolve();
+ if(automatic){const floor=chat.length-1;if(floor<1||floor%hideInterval()!==0||floor<=hideLimit())return Promise.resolve();}
  busy=true;
  const task=async()=>{
   try{
    const cut=Math.max(0,chat.length-hideLimit());
-   const indices=chat.flatMap((m,i)=>restore?(owned.has(m)&&m.is_system?[i]:[]):(i<cut&&!m.is_system&&!Array.isArray(m.extra?.tool_invocations)?[i]:[]));
+   const indices=chat.flatMap((m,i)=>restore?(owned.has(m)&&m.is_system?[i]:[]):(i>=1&&i<cut&&!m.is_system&&!Array.isArray(m.extra?.tool_invocations)?[i]:[]));
    const plan=ranges(indices).map(([a,b])=>({a,b,targets:chat.slice(a,b+1)}));
    for(const {a,b,targets} of plan){
     if(!same(ctx(),id,chat))break;
@@ -107,15 +109,15 @@ function init(){
  const c=ctx(),s=settings();c.saveSettingsDebounced();void patchNative();void registerLimitCommands();
  const host=document.querySelector('#extensions_settings2,#extensions_settings');if(!host||document.getElementById('mlh-settings'))return;
  const box=document.createElement('div');box.id='mlh-settings';box.className='inline-drawer';
- box.innerHTML='<div class="inline-drawer-toggle inline-drawer-header"><b>message linit-hide</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content" style="display:none"><div class="mlh-section"><b>Message Limit · 原版上下文限制</b><small>仅限制发送给 AI 的可见历史消息，不改变聊天存档。</small><label class="checkbox_label"><input type="checkbox" data-key="limitEnabled">启用 Message Limit</label><label>最大发送消息数<input class="text_pole" data-key="limitCount" type="number" min="0" max="100000" step="1"></label><label class="checkbox_label"><input type="checkbox" data-key="limitQuiet">应用于后台生成</label></div><div class="mlh-section"><b>/hide · 原生楼层隐藏</b><small>实际改变旧楼层的隐藏状态并请求保存聊天。</small><label class="checkbox_label"><input type="checkbox" data-key="hideEnabled">启用自动隐藏</label><label>保留最近消息数<input class="text_pole" data-key="hideCount" type="number" min="1" max="100000" step="1"></label><label class="checkbox_label"><input type="checkbox" data-key="hideQuiet">应用于后台生成</label><button type="button" class="menu_button mlh-action" data-action="apply">立即隐藏旧楼层</button><button type="button" class="menu_button mlh-action" data-action="restore">恢复本次页面自动隐藏的楼层</button><small>关闭或增加保留数不会自动恢复旧楼层。恢复仅追踪本页面仍可识别的消息。刷新后请谨慎使用 /unhide。原生保存失败可能导致刷新后恢复。</small></div><small>两个功能可独立启用，也可同时使用：先隐藏旧楼层，再限制发送给 AI 的消息数。不要同时安装其他同类限制扩展。</small></div>';
+ box.innerHTML='<div class="inline-drawer-toggle inline-drawer-header"><b>message linit-hide</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content" style="display:none"><div class="mlh-section"><b>Message Limit · 原版上下文限制</b><small>仅限制发送给 AI 的可见历史消息，不改变聊天存档。</small><label class="checkbox_label"><input type="checkbox" data-key="limitEnabled">启用 Message Limit</label><label>最大发送消息数<input class="text_pole" data-key="limitCount" type="number" min="0" max="100000" step="1"></label><label class="checkbox_label"><input type="checkbox" data-key="limitQuiet">应用于后台生成</label></div><div class="mlh-section"><b>/hide · 原生楼层隐藏</b><small>实际改变旧楼层的隐藏状态并请求保存聊天。</small><label class="checkbox_label"><input type="checkbox" data-key="hideEnabled">启用自动隐藏</label><label>保留最近消息数<input class="text_pole" data-key="hideCount" type="number" min="1" max="100000" step="1"></label><label>自动隐藏间隔（楼）<input class="text_pole" data-key="hideInterval" type="number" min="1" max="100000" step="1"></label><small>默认每50楼批量隐藏一次，保留第0楼；间隔期间不会执行自动 /hide。</small><label class="checkbox_label"><input type="checkbox" data-key="hideQuiet">应用于后台生成</label><button type="button" class="menu_button mlh-action" data-action="apply">立即隐藏旧楼层</button><button type="button" class="menu_button mlh-action" data-action="restore">恢复本次页面自动隐藏的楼层</button><small>关闭或增加保留数不会自动恢复旧楼层。恢复仅追踪本页面仍可识别的消息。刷新后请谨慎使用 /unhide。原生保存失败可能导致刷新后恢复。</small></div><small>两个功能可独立启用，也可同时使用：先隐藏旧楼层，再限制发送给 AI 的消息数。不要同时安装其他同类限制扩展。</small></div>';
  host.append(box);syncSettings();
- for(const n of box.querySelectorAll('[data-key]')){const k=n.dataset.key;n.addEventListener('change',()=>updateSetting(k,n.type==='checkbox'?n.checked:normalizeCount(n.value,k==='limitCount'?10:20,k==='limitCount'?0:1)));}
+ for(const n of box.querySelectorAll('[data-key]')){const k=n.dataset.key;n.addEventListener('change',()=>updateSetting(k,n.type==='checkbox'?n.checked:normalizeCount(n.value,k==='limitCount'?10:k==='hideInterval'?50:20,k==='limitCount'?0:1)));}
  box.querySelector('[data-action=apply]').onclick=()=>{if(generating||busy)return toastr.warning('请等待生成结束');if(!s.hideEnabled)return toastr.warning('请先启用自动隐藏');if(confirm('隐藏当前聊天超过保留范围的旧消息？'))void apply();};
  box.querySelector('[data-action=restore]').onclick=()=>{if(generating||busy)return toastr.warning('请等待生成结束');if(confirm('恢复本页面记录的自动隐藏消息？'))void apply(true);};
  const on=(name,fn)=>{if(c.eventTypes[name])c.eventSource.on(c.eventTypes[name],fn);};
  on('GENERATION_STARTED',(type,_opts,dry)=>{if(!dry){generating=true;currentGenerationType=type||'normal';}});
  on('GENERATION_ENDED',()=>{generating=false;currentGenerationType='';});on('GENERATION_STOPPED',()=>{generating=false;currentGenerationType='';});on('CHAT_CHANGED',()=>{generating=false;currentGenerationType='';});
- on('GENERATION_AFTER_COMMANDS',async(type,_opts,dry)=>{if(dry||type==='quiet'&&!s.hideQuiet||type==='impersonate')return;await apply();});
- on('MESSAGE_SENT',async()=>{if(s.hideEnabled&&currentGenerationType!=='impersonate'&&(currentGenerationType!=='quiet'||s.hideQuiet))await apply();});
+ on('GENERATION_AFTER_COMMANDS',async(type,_opts,dry)=>{if(dry||type==='quiet'&&!s.hideQuiet||type==='impersonate')return;await apply(false,true);});
+ on('MESSAGE_SENT',async()=>{if(s.hideEnabled&&currentGenerationType!=='impersonate'&&(currentGenerationType!=='quiet'||s.hideQuiet))await apply(false,true);});
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
